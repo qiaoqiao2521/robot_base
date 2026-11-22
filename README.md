@@ -13,7 +13,6 @@ Developed on ROS 2 Jazzy / Python 3.12 / Ubuntu 24.04 (Raspberry Pi).
 | --- | --- |
 | `drive_node` | Subscribes `cmd_vel`, runs mecanum inverse kinematics → PWM, reads `$MSPD` wheel-speed feedback from the controller, integrates forward kinematics and publishes `odom` + TF `odom→base_link`. Auto-reconnects the serial port. |
 | `map_republisher` | Republishes `/map` (transient-local) to `/map_rviz` with VOLATILE QoS at a low rate, so remote RViz clients receive the map reliably without disturbing Nav2's transient-local subscribers. |
-| `test_wheels` | Standalone (non-ROS) script to spin each wheel forward/reverse for wiring verification. |
 
 ## Hardware
 
@@ -24,7 +23,7 @@ Developed on ROS 2 Jazzy / Python 3.12 / Ubuntu 24.04 (Raspberry Pi).
   - Wheel-speed feedback: `$MSPD:m1,m2,m3,m4#` (mm/s), enabled via `$upload:0,0,1#`.
   - PWM mapping: `3600 PWM ≈ 820 mm/s`.
 - LiDAR: Slamtec C1 via `sllidar_ros2` on `/dev/ttyUSB1`.
-- Static TF `base_link→laser`: `x=0.05 z=1.35 yaw≈-0.244 rad`.
+- Static TF `base_link→laser`: `x=0.05 z=1.35 pitch≈-0.244 rad; yaw must be explicitly supplied after checking the physical mount`.
 
 ## Topics / TF
 
@@ -44,7 +43,7 @@ colcon build --packages-select robot_base
 source install/setup.bash
 ```
 
-Dependencies: `rclpy geometry_msgs nav_msgs sensor_msgs serial tf2_ros`
+Dependencies: `rclpy geometry_msgs nav_msgs sensor_msgs python3-serial tf2_ros`
 (runtime); `slam_toolbox`, `nav2_bringup`, `sllidar_ros2`, `rviz2` for the
 launch files.
 
@@ -52,22 +51,21 @@ launch files.
 
 ```bash
 # Drive + SLAM (mapping)
-ros2 launch robot_base bringup.launch.py
+ros2 launch robot_base bringup.launch.py laser_yaw:="$LASER_YAW"
 
 # Drive + LiDAR + static TF (minimal, no SLAM/Nav)
-ros2 launch robot_base bringup_minimal.launch.py
+ros2 launch robot_base bringup_minimal.launch.py laser_yaw:="$LASER_YAW" laser_port:="$LASER_PORT"
 
-# Drive + Nav2 + map republisher (navigation)
-ros2 launch robot_base nav_all.launch.py
+# Nav2 + map republisher; start drive.launch.py separately with calibrated laser_yaw
+ros2 launch robot_base nav_all.launch.py map:="$MAP_YAML"
 
 # RViz with the bundled config
 ros2 launch robot_base rviz_nav.launch.py
 ```
 
-> Note: `nav_all.launch.py` currently contains absolute paths
-> (`/home/ubuntu/ros2_ws/src/robot_base/config/nav2_params.yaml` and
-> `/home/ubuntu/ros2_ws/map/my_map.yaml`). Override the Nav2 params file with
-> `params_file:=...`; adjust `map_yaml` in the launch file for your layout.
+> Set LASER_YAW (radians), LASER_PORT and MAP_YAML to measured/verified values first. Historical launches disagreed on yaw (0 vs pi), so there is deliberately no default. Nav2 uses its own default behavior trees; params_file remains overridable.
+
+The driver exposes serial_port, baudrate and cmd_timeout (default 0.5 s). A timer commands zero PWM after command loss; reconnect also starts at zero. This host watchdog cannot stop a controller if the process or serial link itself fails: a controller-side watchdog and physical stop remain necessary. Odometry covariance is a conservative placeholder, not a calibration result. test_wheels.py is a standalone hardware exercise, not a registered ROS executable.
 
 ## Repository layout
 

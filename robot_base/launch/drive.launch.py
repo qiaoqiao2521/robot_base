@@ -64,7 +64,7 @@ def generate_launch_description():
             '--z', '1.35',
             '--roll', '0.0',
             '--pitch', '-0.244346',
-            '--yaw', '3.1415926',
+            '--yaw', LaunchConfiguration('laser_yaw'),
             '--frame-id', 'base_link',
             '--child-frame-id', 'laser',
         ],
@@ -72,6 +72,7 @@ def generate_launch_description():
     )
 
     return LaunchDescription([
+        DeclareLaunchArgument('laser_yaw', description='Required calibrated laser yaw in radians; historical launches disagreed (0 vs pi).'),
         declare_k,
         declare_sign,
         declare_fallback,

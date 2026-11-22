@@ -1,7 +1,8 @@
 import os
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import IncludeLaunchDescription
+from launch.actions import IncludeLaunchDescription, DeclareLaunchArgument
+from launch.substitutions import LaunchConfiguration
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch_ros.actions import Node
 
@@ -18,7 +19,7 @@ def generate_launch_description():
     static_tf = Node(
         package='tf2_ros',
         executable='static_transform_publisher',
-        arguments=['0.05', '0.0', '1.35', '0.0', '-0.244346', '0.0', 'base_link', 'laser'],
+        arguments=['--x', '0.05', '--y', '0.0', '--z', '1.35', '--roll', '0.0', '--pitch', '-0.244346', '--yaw', LaunchConfiguration('laser_yaw'), '--frame-id', 'base_link', '--child-frame-id', 'laser'],
         name='static_tf_laser'
     )
     
@@ -54,6 +55,7 @@ def generate_launch_description():
     )
     
     return LaunchDescription([
+        DeclareLaunchArgument('laser_yaw', description='Required calibrated laser yaw in radians; historical launches disagreed (0 vs pi).'),
         drive_node,
         static_tf,
         slam_toolbox,

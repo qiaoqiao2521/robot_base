@@ -6,8 +6,17 @@ import math
 import serial
 import threading
 import time
+from functools import wraps
 from tf2_ros import TransformBroadcaster
 from geometry_msgs.msg import TransformStamped
+
+
+def serial_locked(method):
+    @wraps(method)
+    def wrapped(self, *args, **kwargs):
+        with self.serial_lock:
+            return method(self, *args, **kwargs)
+    return wrapped
 
 class RobotDriveNode(Node):
     def __init__(self):
@@ -20,7 +29,10 @@ class RobotDriveNode(Node):
         self.cmd_vy = 0.0
         self.cmd_wz = 0.0
         self.feedback_timeout = 0.5
-        self.cmd_timeout = 0.5
+        self.declare_parameter('cmd_timeout', 0.5)
+        self.cmd_timeout = float(self.get_parameter('cmd_timeout').value)
+        if not math.isfinite(self.cmd_timeout) or not 0.05 <= self.cmd_timeout <= 2.0:
+            raise ValueError('cmd_timeout must be finite and between 0.05 and 2 seconds')
         self.min_feedback_speed = 0.01
         self.min_cmd_speed = 0.01
         self._last_drive_debug_time = 0.0
@@ -63,8 +75,11 @@ class RobotDriveNode(Node):
 
         # ================= 串口配置 =================
         self.ser = None
-        self.serial_port = '/dev/ttyUSB0'
-        self.baudrate = 115200
+        self.serial_lock = threading.RLock()
+        self.declare_parameter('serial_port', '/dev/ttyUSB0')
+        self.declare_parameter('baudrate', 115200)
+        self.serial_port = str(self.get_parameter('serial_port').value)
+        self.baudrate = int(self.get_parameter('baudrate').value)
         self.connect_serial()
 
         # 开启速度回传
@@ -91,6 +106,7 @@ class RobotDriveNode(Node):
 
         # 定时器：发布里程计 (50Hz)
         self.create_timer(0.02, self.publish_odom)
+        self.create_timer(0.05, self.check_command_timeout)
 
         self.get_logger().info(
             'Robot Drive Node Started! (k_rot=%.4f, feedback_sign=%.1f, fallback=%s)' % (
@@ -98,6 +114,7 @@ class RobotDriveNode(Node):
             )
         )
 
+    @serial_locked
     def enable_feedback(self):
         """发送 $upload:0,0,1# 开启控制板速度回传。每次(重)连后都要发一次，否则反馈不恢复。"""
         if self.ser and self.ser.is_open:
@@ -107,13 +124,15 @@ class RobotDriveNode(Node):
             except Exception as e:
                 self.get_logger().error(f'发送回传指令失败: {e}')
 
+    @serial_locked
     def connect_serial(self):
         try:
             # 如果已有串口且开着，先关掉
             if self.ser and self.ser.is_open:
                 self.ser.close()
 
-            self.ser = serial.Serial(self.serial_port, self.baudrate, timeout=0.1)
+            self.ser = serial.Serial(self.serial_port, self.baudrate, timeout=0.1, write_timeout=0.1)
+            self.ser.write(b'$pwm:0,0,0,0#')
             self.get_logger().info(f'Serial connected: {self.serial_port}')
             return True
         except Exception as e:
@@ -121,6 +140,7 @@ class RobotDriveNode(Node):
             self.ser = None
             return False
 
+    @serial_locked
     def send_motor_cmd(self, m1, m2, m3, m4):
         def compensate_deadband(pwm):
             magnitude = abs(pwm)
@@ -154,6 +174,7 @@ class RobotDriveNode(Node):
                     pass
             self.ser = None  # 置空，让下一次发送/定时器触发重连
 
+    @serial_locked
     def check_and_reconnect(self):
         """检查串口状态，如果断开则重连，并重新开启回传。"""
         if self.ser is None or not self.ser.is_open:
@@ -172,10 +193,15 @@ class RobotDriveNode(Node):
                     time.sleep(0.05)
                     continue
 
-                n = self.ser.in_waiting
-                if n:
-                    data = self.ser.read(n).decode('utf-8', errors='ignore')
+                with self.serial_lock:
+                    current_serial = self.ser
+                    if current_serial is None or not current_serial.is_open:
+                        continue
+                    n = min(current_serial.in_waiting, 4096)
+                    data = current_serial.read(n).decode('utf-8', errors='ignore') if n else ''
+                if data:
                     buffer += data
+                    buffer = buffer[-8192:]
                     while '$' in buffer and '#' in buffer:
                         start = buffer.find('$')
                         end = buffer.find('#')
@@ -186,7 +212,10 @@ class RobotDriveNode(Node):
                                 parts = line[6:-1].split(',')
                                 if len(parts) == 4:
                                     try:
-                                        self.wheel_speeds = [float(p) for p in parts]
+                                        speeds = [float(p) for p in parts]
+                                        if not all(math.isfinite(v) for v in speeds):
+                                            continue
+                                        self.wheel_speeds = speeds
                                         self.last_feedback_time = time.monotonic()
                                     except ValueError:
                                         pass
@@ -198,12 +227,13 @@ class RobotDriveNode(Node):
             except (serial.SerialException, OSError) as e:
                 # 串口出错就关闭置空，交给 check_and_reconnect 重连。
                 self.get_logger().error(f'Serial read error: {e}; will reconnect')
-                try:
-                    if self.ser:
-                        self.ser.close()
-                except Exception:
-                    pass
-                self.ser = None
+                with self.serial_lock:
+                    if self.ser is current_serial:
+                        try:
+                            current_serial.close()
+                        except Exception:
+                            pass
+                        self.ser = None
             except Exception as e:
                 self.get_logger().error(f'Unexpected read_serial error: {e}')
             time.sleep(0.005)
@@ -212,6 +242,11 @@ class RobotDriveNode(Node):
         vx = msg.linear.x
         vy = msg.linear.y
         wz = msg.angular.z
+        if not all(math.isfinite(v) for v in (vx, vy, wz)):
+            self.cmd_vx = self.cmd_vy = self.cmd_wz = 0.0
+            self.last_cmd_time = None
+            self.send_motor_cmd(0, 0, 0, 0)
+            return
         self.cmd_vx = vx
         self.cmd_vy = vy
         self.cmd_wz = wz
@@ -233,6 +268,11 @@ class RobotDriveNode(Node):
         pwm4 = m4 * 1000.0 * self.pwm_per_mms
 
         self.send_motor_cmd(pwm1, pwm2, pwm3, pwm4)
+
+    def check_command_timeout(self):
+        if self.last_cmd_time is None or time.monotonic() - self.last_cmd_time >= self.cmd_timeout:
+            self.cmd_vx = self.cmd_vy = self.cmd_wz = 0.0
+            self.send_motor_cmd(0, 0, 0, 0)
 
     def publish_odom(self):
         now = self.get_clock().now()
@@ -341,12 +381,23 @@ class RobotDriveNode(Node):
         odom.twist.twist.linear.x = vx
         odom.twist.twist.linear.y = vy
         odom.twist.twist.angular.z = wz
+        # Conservative defaults, not measured sensor calibration; inflate open-loop estimates.
+        variance = 0.05 if use_feedback else 1.0
+        for axis in (0, 1, 5):
+            odom.pose.covariance[axis * 7] = variance
+            odom.twist.covariance[axis * 7] = variance
+        for axis in (2, 3, 4):
+            odom.pose.covariance[axis * 7] = 1e6
+            odom.twist.covariance[axis * 7] = 1e6
         self.odom_pub.publish(odom)
 
     def destroy_node(self):
         self.running = False
-        if self.ser:
-            self.ser.close()
+        self.send_motor_cmd(0, 0, 0, 0)
+        self.serial_thread.join(timeout=1.0)
+        with self.serial_lock:
+            if self.ser:
+                self.ser.close()
         super().destroy_node()
 
 def main(args=None):

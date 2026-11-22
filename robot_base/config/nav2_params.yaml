@@ -205,10 +205,7 @@ bt_navigator:
       plugin: "nav2_bt_navigator::NavigateToPoseNavigator"
     navigate_through_poses:
       plugin: "nav2_bt_navigator::NavigateThroughPosesNavigator"
-    # ROS 2 yaml params do NOT expand $(find-pkg-share); use the installed share path.
-    # Rebuild robot_base so this file exists: install/robot_base/share/robot_base/config/behavior_trees/*.xml
-    default_nav_to_pose_bt_xml: "/home/ubuntu/ros2_ws/install/robot_base/share/robot_base/config/behavior_trees/nav_to_pose_path_invalid_recovery_fast.xml"
-    default_nav_through_poses_bt_xml: "/home/ubuntu/ros2_ws/install/robot_base/share/robot_base/config/behavior_trees/nav_to_pose_path_invalid_recovery_fast.xml"
+    # Use Nav2's distinct defaults for single-pose and through-poses navigation.
     error_code_names:
       - compute_path_error_code
       - follow_path_error_code

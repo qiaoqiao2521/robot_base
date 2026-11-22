@@ -11,7 +11,6 @@ def generate_launch_description():
     pkg_share = get_package_share_directory('robot_base')
 
     default_params = os.path.join(pkg_share, 'config', 'nav2_params.yaml')
-    default_map = '/home/ubuntu/ros2_ws/map/my_map.yaml'
 
     # ================= 1. 声明参数文件 / 地图路径 =================
     declare_params_file_cmd = DeclareLaunchArgument(
@@ -22,8 +21,7 @@ def generate_launch_description():
 
     declare_map_cmd = DeclareLaunchArgument(
         'map',
-        default_value=default_map,
-        description='Full path to the map yaml file to use'
+        description='Required absolute path to a validated map yaml (map:=/path/map.yaml)'
     )
 
     # 注意：底盘 drive_node 与 base_link->laser 静态 TF 已拆到 drive.launch.py，
